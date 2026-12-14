@@ -1,0 +1,21 @@
+# Cluster local (S1-S2) : k3s dans Docker via k3d, dans WSL.
+# Même distribution que le VPS (k3s), donc mêmes manifests.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: ai-platform
+servers: 1
+agents: 1
+ports:
+  - port: 8080:80        # ingress Traefik -> http://localhost:8080
+    nodeFilters:
+      - loadbalancer
+  - port: 8443:443
+    nodeFilters:
+      - loadbalancer
+options:
+  k3d:
+    wait: true
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: true

@@ -51,8 +51,8 @@ flowchart LR
 
 | Semaine | Dates (2027) | Brique | Statut |
 |---|---|---|---|
-| S1 | 4 → 10 janv. | Socle : k3s + Terraform/Ansible | ⏳ |
-| S2 | 11 → 17 janv. | GitOps : ArgoCD | ⬜ |
+| S1 | 4 → 10 janv. | Socle : k3d local (Ansible) + Terraform du VPS | ⏳ |
+| S2 | 11 → 17 janv. | GitOps : ArgoCD, puis migration vers le VPS (k3s) | ⬜ |
 | S3 | 18 → 24 janv. | Passerelle LLM : LiteLLM (Anthropic + DeepSeek) | ⬜ |
 | S4 | 25 → 31 janv. | Budgets et quotas par agent, alertes | ⬜ |
 | S5 | 1 → 7 févr. | Observabilité : Langfuse + Grafana | ⬜ |
@@ -69,8 +69,9 @@ Chaque brique donne un commit taggé (`s1-socle`, `s2-gitops`…) et une note da
 ```
 ai-platform/
 ├── infra/
-│   ├── terraform/   # VPS, DNS, firewall
-│   └── ansible/     # durcissement OS + installation k3s
+│   ├── k3d/         # cluster local (S1-S2)
+│   ├── terraform/   # VPS, firewall
+│   └── ansible/     # poste local (k3d) et VPS (durcissement + k3s)
 ├── gitops/
 │   └── apps/        # manifests et Applications ArgoCD
 └── docs/
@@ -80,7 +81,15 @@ ai-platform/
 
 ## Démarrage rapide
 
-Documenté au fil des semaines. Prérequis : un VPS Linux (Ubuntu 24.04), Terraform, Ansible (via WSL sous Windows), `kubectl`.
+En local (WSL Ubuntu), avec Ansible installé :
+
+```bash
+cd infra/ansible
+ansible-playbook -i inventory/local.ini local.yml --ask-become-pass
+kubectl get nodes
+```
+
+Sur un VPS : voir [`infra/terraform`](infra/terraform) puis [`infra/ansible`](infra/ansible). Choix expliqués dans [`docs/adr`](docs/adr).
 
 ## Suivre le build
 

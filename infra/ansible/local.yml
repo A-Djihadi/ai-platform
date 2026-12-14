@@ -1,0 +1,51 @@
+# Poste de dev (WSL Ubuntu) : outils + cluster k3d.
+# ansible-playbook -i inventory/local.ini local.yml --ask-become-pass
+- hosts: local
+  vars:
+    repo_root: "{{ playbook_dir }}/../.."
+  tasks:
+    - name: Paquets de base
+      become: true
+      apt:
+        name: [docker.io, curl, ca-certificates]
+        state: present
+        update_cache: true
+
+    - name: Docker démarré au boot (systemd WSL)
+      become: true
+      service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Utilisateur dans le groupe docker
+      become: true
+      user:
+        name: "{{ ansible_user_id }}"
+        groups: docker
+        append: true
+
+    - name: Installer kubectl
+      become: true
+      shell: |
+        V=$(curl -L -s https://dl.k8s.io/release/stable.txt)
+        curl -sLo /usr/local/bin/kubectl "https://dl.k8s.io/release/${V}/bin/linux/amd64/kubectl"
+        chmod +x /usr/local/bin/kubectl
+      args:
+        creates: /usr/local/bin/kubectl
+
+    - name: Installer k3d
+      become: true
+      shell: curl -s https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | bash
+      args:
+        creates: /usr/local/bin/k3d
+
+    - name: Le cluster existe-t-il ?
+      command: sg docker -c "k3d cluster list ai-platform"
+      register: cluster
+      changed_when: false
+      failed_when: false
+
+    - name: Créer le cluster depuis infra/k3d/cluster.yaml
+      command: sg docker -c "k3d cluster create --config {{ repo_root }}/infra/k3d/cluster.yaml"
+      when: cluster.rc != 0

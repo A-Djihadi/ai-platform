@@ -1,0 +1,3 @@
+hcloud_token = "REMPLACER"
+my_ip        = "1.2.3.4/32"
+ssh_pubkey   = "ssh-ed25519 AAAA... ai-platform"

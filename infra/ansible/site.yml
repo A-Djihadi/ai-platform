@@ -1,0 +1,34 @@
+# VPS (à partir de la mi-janvier) : durcissement + k3s.
+# ansible-playbook -i inventory/hosts.ini site.yml
+- hosts: k3s
+  become: true
+  tasks:
+    - name: Mises à jour de sécurité automatiques
+      apt:
+        name: [unattended-upgrades, ufw]
+        state: present
+        update_cache: true
+
+    - name: SSH par clé uniquement
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PasswordAuthentication'
+        line: 'PasswordAuthentication no'
+      notify: restart ssh
+
+    - name: Installer k3s
+      shell: curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--write-kubeconfig-mode 600 --tls-san {{ ansible_host }}" sh -
+      args:
+        creates: /usr/local/bin/k3s
+
+    - name: Récupérer le kubeconfig
+      fetch:
+        src: /etc/rancher/k3s/k3s.yaml
+        dest: "./kubeconfig-ai-platform"
+        flat: true
+
+  handlers:
+    - name: restart ssh
+      service:
+        name: ssh
+        state: restarted

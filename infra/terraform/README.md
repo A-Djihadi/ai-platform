@@ -1,7 +1,8 @@
 # infra/terraform
 
-Provisionne l'infrastructure de base : VPS, firewall, DNS.
+Provisionne le VPS (Hetzner Cloud) : serveur, clé SSH, firewall (22 et 6443 restreints à ton IP, 80/443 ouverts).
 
-S1 : un VPS Ubuntu 24.04, ports ouverts uniquement 22 (SSH, IP restreinte), 80, 443 et 6443 (API k3s, IP restreinte).
+- S1 : code écrit et validé (`terraform init -backend=false && terraform validate`), pas encore appliqué.
+- Mi-janvier : `terraform apply` crée le VPS, puis `infra/ansible/site.yml` installe k3s.
 
-Variables sensibles dans `terraform.tfvars` (ignoré par Git). Voir `terraform.tfvars.example`.
+Secrets dans `terraform.tfvars` (ignoré par Git), voir `terraform.tfvars.example`.
