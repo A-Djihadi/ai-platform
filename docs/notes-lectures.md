@@ -1,0 +1,212 @@
+# Notes de lectures
+
+Phase théorie du 14 au 27 décembre 2026. Une lecture = une question, et une réponse que je sais redire à voix haute.
+
+| Date | Lecture | Statut |
+|---|---|---|
+| 14/12 | [Architecture k3s](https://docs.k3s.io/architecture) | ✅ lu, quiz 7,5/10 |
+| | [k3d](https://k3d.io) | ⏳ en cours |
+| | [Ansible getting started](https://docs.ansible.com/ansible/latest/getting_started/index.html) | à faire |
+| | [OpenGitOps](https://opengitops.dev) | à faire |
+| | [ArgoCD concepts](https://argo-cd.readthedocs.io/en/stable/core_concepts/) + [app of apps](https://argo-cd.readthedocs.io/en/stable/operator-manual/cluster-bootstrapping/) | à faire |
+| | [LiteLLM virtual keys](https://docs.litellm.ai/docs/proxy/virtual_keys) + [budgets](https://docs.litellm.ai/docs/proxy/users) | à faire |
+| | [Langfuse](https://langfuse.com/docs) | à faire |
+| | [OWASP Top 10 LLM](https://genai.owasp.org/llm-top-10/) | à faire |
+
+---
+
+## 1. Architecture k3s (14/12)
+
+**La question** : qu'est-ce que k3s enlève ou remplace par rapport à un Kubernetes standard ?
+
+**Réponse courte** : k3s est un Kubernetes certifié, compilé en **un seul binaire** (< 100 Mo). Il remplace etcd par **SQLite** par défaut en single-node, embarque containerd, Flannel, CoreDNS, Traefik, ServiceLB, metrics-server et local-path, et retire les drivers cloud/stockage « in-tree » et les fonctions alpha. Résultat : moins de RAM, installation en une commande.
+
+### 1.1 Server et agent : un binaire, deux modes
+
+```
+k3s server   → cerveau + bras (l'agent est inclus par défaut)
+k3s agent    → bras uniquement, doit rejoindre un server
+```
+
+**Analogie Java** : un seul jar Spring Boot lancé avec deux profils (`--spring.profiles.active=api` ou `worker`). Même code, comportement différent.
+
+```mermaid
+flowchart TB
+  subgraph S["SERVER (le cerveau)"]
+    API["API server<br/>tout passe par lui (kubectl)"]
+    SCH["Scheduler<br/>choisit le nœud de chaque pod"]
+    CTL["Controllers<br/>réconcilient voulu vs réel"]
+    DB[("Datastore<br/>SQLite ou etcd")]
+  end
+  subgraph A["AGENT (les bras)"]
+    KL["kubelet<br/>lance / relance les pods"]
+    CD["containerd<br/>fait tourner les conteneurs"]
+    KP["kube-proxy<br/>règles iptables des Services"]
+    FL["Flannel<br/>réseau des pods"]
+  end
+  A -- "tunnel websocket, port 6443<br/>(l'agent appelle le server)" --> S
+```
+
+| Cas | Ça marche ? | Exemple |
+|---|---|---|
+| Server avec agent intégré | ✅ cas normal single-node | Mon futur VPS |
+| Server `--disable-agent` | ✅ pilote, mais ne fait tourner aucun pod | Cerveau dédié |
+| Agent sans server | ⚠️ les conteneurs déjà lancés tournent, plus aucun ordre n'arrive | Server en panne |
+| 1 server + N agents | ✅ multi-machines classique | 1 VPS cerveau + 3 VPS |
+
+**Pourquoi séparer** : scaler les bras sans multiplier les cerveaux, garder l'état et les secrets sur peu de machines, économiser la RAM (agent ≈ 250 Mo). C'est le découpage d'**EKS** : AWS gère le server (control plane), je gère les nœuds (agents).
+
+### 1.2 k3s est un orchestrateur, pas un wrapper
+
+k3s est **un processus** qui **pilote** les conteneurs. Il ne les contient pas, et il ne se place pas entre l'utilisateur et l'API. C'est **containerd** (lancé par k3s) qui fait vivre les conteneurs.
+
+```
+k3s (processus)  ──pilote──►  containerd  ──fait tourner──►  conteneurs (mon API)
+       │
+       └─ kube-proxy a déjà écrit les règles iptables dans le noyau Linux
+```
+
+### 1.3 Ce qui tombe, et quand
+
+| Panne | Mon backend | Ce que je perds |
+|---|---|---|
+| Un conteneur crashe | ✅ le **kubelet** le redémarre sur place | rien |
+| Un pod disparaît | ✅ le **controller** voit « 1 sur 2 » et en recrée un | rien |
+| Le **processus** k3s plante | ✅ l'API **répond toujours** (conteneurs + règles iptables restent) | auto-réparation, déploiements, `kubectl` |
+| La **machine** meurt | ❌ tout tombe (single-node) | tout, d'où Terraform + Ansible pour recréer vite |
+
+**Deux niveaux d'auto-réparation** : kubelet (conteneur, sur le nœud) puis controller (pod, depuis le server).
+
+### 1.4 Datastore et quorum etcd
+
+| Mode | Stockage | Quand |
+|---|---|---|
+| 1 server | SQLite intégré | Labo, VPS unique (**mon cas**) |
+| HA intégrée | etcd sur 3 servers (impair) | Prod sans base externe |
+| HA externe | MySQL / Postgres | Base gérée existante |
+
+etcd écrit à la **majorité** (plus de la moitié des voix) :
+
+| Servers | Majorité | Pannes tolérées |
+|---|---|---|
+| 1 | 1 | 0 |
+| 2 | 2 | **0** (pas mieux qu'1, juste plus cher) |
+| 3 | 2 | 1 |
+| 5 | 3 | 2 |
+
+### 1.5 Comment un agent rejoint le cluster
+
+```
+agent ──(URL du server + token)──► server:6443
+      ◄──── tunnel websocket ouvert ────
+      le server parle ensuite au kubelet via ce tunnel
+```
+
+- **Token** : prouve que l'agent a le droit d'entrer (`/var/lib/rancher/k3s/server/node-token`).
+- **Mot de passe de nœud** : généré au premier démarrage, empêche l'usurpation d'un nœud.
+- **Pourquoi l'agent initie** : le server n'a pas besoin de connaître l'adresse de l'agent, l'agent peut être derrière un NAT, et seul le port 6443 du server est ouvert.
+
+### 1.6 Déployer mon API Java, de A à Z
+
+Deux objets : un **Deployment** (« 2 replicas de mon image », `replicas` est un *champ*, pas un objet) et un **Service** (adresse stable **et** répartition du trafic ; il ne lance rien, il route).
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: api }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: api } }
+  template:
+    metadata: { labels: { app: api } }
+    spec:
+      containers:
+      - name: api
+        image: ghcr.io/a-djihadi/api:1.0
+        ports: [{ containerPort: 8080 }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: api }
+spec:
+  selector: { app: api }
+  ports: [{ port: 80, targetPort: 8080 }]
+```
+
+```bash
+docker build -t ghcr.io/a-djihadi/api:1.0 . && docker push ghcr.io/a-djihadi/api:1.0  # PC
+curl -sfL https://get.k3s.io | sh -      # VPS : server + agent inclus
+kubectl apply -f api.yaml                # l'état voulu
+kubectl get pods && kubectl get svc api  # rien d'autre à lancer
+```
+
+```mermaid
+flowchart LR
+  U[Utilisateur] --> SVC["Service api<br/>adresse stable"]
+  SVC --> P1["Pod 1<br/>Spring Boot :8080"]
+  SVC --> P2["Pod 2<br/>Spring Boot :8080"]
+  K["k3s server<br/>« je veux 2 pods » (SQLite)"] -. crée / relance .-> P1
+  K -. crée / relance .-> P2
+```
+
+**Piège** : l'image doit être dans un **registry** (ghcr.io…). Une image restée sur mon PC → pod en `ImagePullBackOff`. Autres causes : mauvais tag/nom, registry privé sans secret.
+
+k3s est un service systemd : au reboot du VPS, il redémarre et relance les pods tout seul.
+
+### 1.7 `kubectl apply` vs `kubectl create`
+
+`kubectl` ne fait rien lui-même : il envoie le YAML à l'**API server**. Je dis **quoi**, jamais **comment**.
+
+| | `create` (impératif) | `apply` (déclaratif) |
+|---|---|---|
+| Objet absent | ✅ crée | ✅ crée |
+| Objet déjà là | ❌ `AlreadyExists` | ✅ applique la différence (rien si identique) |
+| Rejouable | Non | Oui, idempotent |
+| GitOps / ArgoCD | Non | Oui |
+
+Pas de doublon avec `create` : deux objets du même type ne peuvent pas avoir le même nom dans un namespace.
+
+**À quoi sert `create`** : tests jetables, et surtout **générer un squelette YAML** :
+
+```bash
+kubectl create deployment api --image=ghcr.io/a-djihadi/api:1.0 --replicas=2 \
+  --dry-run=client -o yaml > api.yaml
+kubectl explain deployment.spec --recursive   # tous les champs possibles
+```
+
+Règle : `create` pour générer ou tester, `apply` pour tout ce qui compte. Dès S2, plus d'`apply` à la main : `git push` et ArgoCD applique.
+
+### 1.8 Manifest, Helm chart, template XLR
+
+```
+Manifest YAML  → l'état voulu, en dur (apiVersion, kind, metadata, spec)
+     ▲ généré par
+Helm chart     → manifests « à trous » + values.yaml (helm template = son dry-run)
+     ▲ déclenché par
+XLR template   → orchestre une release (étapes, validations, envs), ne décrit pas le cluster
+```
+
+À la fin, Kubernetes ne reçoit **que des manifests**. Dans ai-platform : mes apps en manifests (ou Kustomize), les briques tierces (LiteLLM, Langfuse, Grafana, Vault) en charts Helm. ArgoCD déploie les deux.
+
+### 1.9 Quiz du 14/12 : 7,5/10 (cible 8)
+
+Justes : 1, 2, 3, 6, 8, 9. Moitié : 5. À retravailler : **4, 7, 10**.
+
+**Q4. `apply` deux fois, `create` deux fois ?**
+`apply` : la 2e fois ne change rien (différence vide). `create` : la 2e fois **échoue** avec `AlreadyExists`. Pas de doublon de pods.
+
+**Q7. Le processus k3s plante, l'API répond-elle ?**
+**Oui.** Les conteneurs tournent (containerd) et les règles iptables de kube-proxy restent dans le noyau. Je perds l'auto-réparation, les déploiements et `kubectl`. k3s est un orchestrateur, pas un wrapper.
+
+**Q10. « Pourquoi k3s sur un seul VPS, et comment passer en prod ? »**
+> « Single-node par choix : c'est un labo à coût minimal, et j'assume qu'il n'y a pas de haute dispo. Tout est en code (Terraform, Ansible, ArgoCD), donc je recrée le cluster en X minutes. Pour la prod, je passerais à 3 servers etcd ou à un EKS managé, et mes manifests ne changeraient pas : seule la cible d'ArgoCD change. »
+
+Le X se mesure en S1 (preuve de reproductibilité).
+
+---
+
+## 2. k3d
+
+**La question** : pourquoi k3d en local, et en quoi il diffère de k3s sur un VPS ?
+
+_À remplir._
