@@ -5,7 +5,7 @@ Phase théorie du 14 au 27 décembre 2026. Une lecture = une question, et une r�
 | Date | Lecture | Statut |
 |---|---|---|
 | 14/12 | [Architecture k3s](https://docs.k3s.io/architecture) | ✅ lu, quiz 7,5/10 |
-| | [k3d](https://k3d.io) | ⏳ en cours |
+| 15/12 | [k3d](https://k3d.io) | ✅ lu, corrigé (pas de Rancher, 1 conteneur par nœud) |
 | | [Ansible getting started](https://docs.ansible.com/ansible/latest/getting_started/index.html) | à faire |
 | | [OpenGitOps](https://opengitops.dev) | à faire |
 | | [ArgoCD concepts](https://argo-cd.readthedocs.io/en/stable/core_concepts/) + [app of apps](https://argo-cd.readthedocs.io/en/stable/operator-manual/cluster-bootstrapping/) | à faire |
@@ -209,4 +209,59 @@ Le X se mesure en S1 (preuve de reproductibilité).
 
 **La question** : pourquoi k3d en local, et en quoi il diffère de k3s sur un VPS ?
 
-_À remplir._
+**Réponse courte** : k3d est un petit outil en ligne de commande qui lance **k3s dans des conteneurs Docker**, un conteneur par nœud. Le k3s à l'intérieur est le même que sur le VPS, donc mêmes manifests et même `kubectl`. Ce qui change : les nœuds sont des conteneurs sur ma machine, pas des machines, et tout se recrée en quelques secondes.
+
+### 2.1 Ce que k3d crée vraiment
+
+```mermaid
+flowchart TB
+  subgraph PC["WSL : une seule machine, Docker"]
+    LB["k3d-ai-platform-serverlb<br/>load balancer (nginx)<br/>localhost:8080 → 80"]
+    S["k3d-ai-platform-server-0<br/>conteneur = nœud k3s server"]
+    A["k3d-ai-platform-agent-0<br/>conteneur = nœud k3s agent"]
+    LB --> S
+    LB --> A
+    A -- "6443" --> S
+  end
+  K["kubectl<br/>(kubeconfig écrit par k3d)"] -- "API via le load balancer" --> LB
+```
+
+- **Un conteneur par nœud** : image `rancher/k3s`, qui fait tourner le même binaire k3s qu'au chapitre 1.
+- **Un load balancer** (`serverlb`) : publie les ports vers ma machine (`8080:80` dans `infra/k3d/cluster.yaml`) et sert l'API.
+- **Un réseau Docker** dédié, et le **kubeconfig** mis à jour automatiquement.
+- Les pods tournent **dans** le conteneur du nœud (containerd dans Docker).
+
+### 2.2 Correction de ma première compréhension
+
+> « k3d est un wrapper de k3s qui embarque k3s et Rancher dans un conteneur »
+
+- ✅ **Wrapper : oui**, ici c'est juste. k3d ne fait qu'enrober k3s et Docker pour créer et détruire des clusters. (k3s, lui, n'est pas un wrapper autour de mes apps : c'est un orchestrateur.)
+- ❌ **Pas de Rancher.** Rancher est un produit à part (une console de gestion multi-clusters). Le nom vient de l'image `rancher/k3s`, publiée par l'éditeur de k3s.
+- ❌ **Pas « un » conteneur** : un conteneur **par nœud**, plus le load balancer. `servers: 1, agents: 1` = 3 conteneurs.
+
+### 2.3 k3d en local vs k3s sur le VPS
+
+| | k3d (S1-S2) | k3s sur VPS (mi-janvier) |
+|---|---|---|
+| Un nœud c'est | un conteneur Docker | une machine (systemd) |
+| Installation | `k3d cluster create --config` | `curl -sfL https://get.k3s.io \| sh -` |
+| Multi-nœuds | simulé sur une machine, aucune vraie HA | vraies machines possibles |
+| Accès HTTP | `localhost:8080` via le load balancer | IP publique, ports 80/443 |
+| Recréer de zéro | quelques secondes | Terraform + Ansible, quelques minutes |
+| Images locales | `k3d image import` ou registry | registry obligatoire |
+| Coût | 0 € | prix du VPS |
+
+**Pourquoi k3d en local** : même k3s que la cible, gratuit, jetable, et je peux casser sans risque. Ce que j'apprends en S1-S2 (manifests, ArgoCD) se rejoue tel quel sur le VPS : seule la cible change.
+
+**Limite à assumer** : 2 nœuds k3d sur un PC ne prouvent rien sur la résilience. Si le PC ou Docker s'arrête, tout s'arrête.
+
+### 2.4 Commandes utiles
+
+```bash
+k3d cluster create --config infra/k3d/cluster.yaml
+k3d cluster list
+docker ps --format '{{.Names}}'          # server-0, agent-0, serverlb
+k3d image import monimage:dev -c ai-platform   # image locale sans registry
+k3d cluster stop ai-platform && k3d cluster start ai-platform
+k3d cluster delete ai-platform
+```
