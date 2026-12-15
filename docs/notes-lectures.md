@@ -281,6 +281,112 @@ k3d cluster delete ai-platform
 | Idéal en CI | Volumes perdus au `cluster delete` |
 | Même k3s que le VPS | Aucune mesure de perf réaliste |
 
+### 2.5 bis Points clés : tout ce que le quiz teste
+
+**1. Qui fait quoi : des conteneurs dans des conteneurs**
+
+```
+toi ── k3d cluster create ──► k3d (programme CLI, s'arrête une fois le cluster créé)
+                                 │ demande à
+                                 ▼
+                              Docker (dans WSL)
+                    ┌────────────┼────────────────┐
+                    ▼            ▼                ▼
+             [serverlb]     [server-0]        [agent-0]      ← 3 conteneurs Docker
+              nginx         k3s server        k3s agent
+                            └ containerd      └ containerd   ← un containerd PAR nœud
+                               └ pod api-1       └ pod api-2  ← tes pods, À L'INTÉRIEUR
+```
+
+- k3d ne tourne pas en continu et n'a pas de conteneur à lui. C'est un outil comme `terraform` : il crée, puis rend la main.
+- Ce qui fait vivre tes pods, c'est le **containerd de chaque nœud**, exactement comme sur le VPS. La seule différence : le « nœud » est un conteneur au lieu d'une machine.
+
+**2. Le chemin d'une requête `localhost:8080`**
+
+```
+navigateur → localhost:8080
+  → Docker publie 8080 du PC vers le port 80 du conteneur serverlb
+  → serverlb (nginx) renvoie vers le port 80 d'un nœud (server-0 ou agent-0)
+  → Traefik (l'Ingress controller fourni par k3s) lit la règle Ingress
+  → Service « api » (règles iptables écrites par kube-proxy)
+  → un des pods api
+```
+
+Deux couches réseau s'empilent : **Docker** (PC → conteneurs) puis **Kubernetes** (nœud → pod). C'est le `ports: 8080:80` de `cluster.yaml` qui relie les deux.
+
+**3. Les images : deux magasins séparés**
+
+```
+Docker du PC :        api:dev ✅         (docker build l'y a mis)
+containerd server-0 : api:dev ❌  ──►  ImagePullBackOff
+containerd agent-0  : api:dev ❌
+```
+
+Chaque nœud a **son propre stock d'images**. Deux façons de lui donner la tienne :
+- `k3d image import api:dev -c ai-platform` : copie l'image dans chaque nœud. Rapide, local uniquement.
+- La pousser dans un **registry** (ghcr.io, ou un registry local créé par k3d) : c'est la seule voie sur le VPS.
+
+**4. Le cycle de vie**
+
+| Commande | Les conteneurs | L'état du cluster (déploiements, données) |
+|---|---|---|
+| `k3d cluster stop` / Docker arrêté | arrêtés | conservé |
+| `k3d cluster start` | relancés | revient tel quel |
+| `k3d cluster delete` | supprimés | **perdu**, on recrée depuis le code |
+
+**5. Même manifest, briques différentes**
+
+Le manifest est du Kubernetes standard : la même forme sur k3d, le VPS et EKS. Ce qui change, ce sont les **briques fournies par la plateforme**, que tes manifests citent :
+
+| Ton manifest demande | k3s (k3d et VPS) fournit | EKS fournit |
+|---|---|---|
+| un Ingress | Traefik | AWS Load Balancer Controller (ALB) |
+| un volume (PVC) | local-path (disque du nœud) | EBS (gp3) |
+| un Service `LoadBalancer` | ServiceLB | NLB AWS |
+| des droits cloud | rien | IAM / IRSA |
+
+Donc : k3d → VPS, tout est identique. k3d → EKS, il faut adapter `ingressClassName`, `storageClassName` et les annotations.
+
+**6. Simuler n'est pas prouver**
+
+```
+« 3 nœuds » k3d = 3 conteneurs ─┐
+                                ├─ 1 seul PC, 1 seul Docker → s'il tombe, tout tombe
+1 seul server = 1 seul cerveau ─┘
+```
+
+k3d teste qu'un manifest **se déploie** sur plusieurs nœuds (scheduling, affinités). Il ne prouve ni la haute dispo, ni les performances.
+
+**7. k3d, kind ou minikube : copier la cible**
+
+| | k3d | kind | minikube |
+|---|---|---|---|
+| Fait tourner | k3s dans Docker | Kubernetes standard dans Docker | Kubernetes dans une VM ou Docker |
+| Multi-nœuds | oui, rapide | oui | possible, peu utilisé |
+| Légèreté | la plus légère | moyenne | la plus lourde |
+| À choisir si la cible est | **k3s (ton VPS)** | EKS, GKE, AKS | pour apprendre (addons en un clic) |
+
+Règle : **le cluster local doit ressembler à la cible**, pour que « ça marche chez moi » veuille dire « ça marchera en prod ».
+
+**8. Pourquoi ne pas développer sur le VPS**
+
+```
+PC (k3d) : je casse, je teste ──► git push ──► ArgoCD ──► VPS (prod)
+   jetable, 0 €, 30 s                            ne reçoit que du validé
+```
+
+C'est le même découpage que dev / recette / prod en ESN. Développer sur le VPS, c'est tester en prod.
+
+**9. k3d dans une CI**
+
+```
+PR ouverte → GitHub Actions : k3d cluster create
+          → kubectl apply / helm install → tests e2e
+          → k3d cluster delete → PR verte ou rouge
+```
+
+Comme Testcontainers pour une base : un cluster neuf par PR, détruit après. Il remplace le namespace de dev partagé où tout le monde se marche dessus.
+
 ### 2.6 Quiz k3d du 15/12 : 3,5/10 (cible 8), à refaire
 
 **Q1 · Combien de conteneurs ?** 3 : `server-0` (k3s server), `agent-0` (k3s agent), `serverlb` (load balancer). k3d n'a **pas de conteneur à lui** : c'est un programme en ligne de commande qui crée les conteneurs, puis s'arrête.
