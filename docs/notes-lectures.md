@@ -265,3 +265,62 @@ k3d image import monimage:dev -c ai-platform   # image locale sans registry
 k3d cluster stop ai-platform && k3d cluster start ai-platform
 k3d cluster delete ai-platform
 ```
+
+### 2.5 En une image, et dans mon expérience
+
+**Comme à un enfant** : une maquette en Lego avec le vrai moteur (k3s), dans des boîtes (conteneurs Docker), sur la table. Cassée et reconstruite en 30 secondes.
+
+**Dans mon expérience** : c'est le Testcontainers / H2 de Kubernetes (un environnement jetable qui naît et meurt avec le test), ou le docker-compose du monde Kubernetes. En CI : à chaque PR, GitHub Actions crée un cluster k3d, déploie les manifests ou le chart, lance les tests e2e, puis détruit tout. Ça remplace le namespace de dev partagé et le « on verra en recette ».
+
+| Points forts | Points faibles |
+|---|---|
+| Cluster en 20-30 s, détruit en 5 s | Aucune vraie HA, une seule machine |
+| Gratuit, isolé, jetable | Consomme la RAM du PC |
+| Multi-nœuds simulé | Ports à mapper via le load balancer |
+| Config déclarative rejouable | k3s ≠ EKS (Traefik, local-path, ServiceLB) |
+| Idéal en CI | Volumes perdus au `cluster delete` |
+| Même k3s que le VPS | Aucune mesure de perf réaliste |
+
+### 2.6 Quiz k3d du 15/12 : 3,5/10 (cible 8), à refaire
+
+**Q1 · Combien de conteneurs ?** 3 : `server-0` (k3s server), `agent-0` (k3s agent), `serverlb` (load balancer). k3d n'a **pas de conteneur à lui** : c'est un programme en ligne de commande qui crée les conteneurs, puis s'arrête.
+
+**Q2 · Qui fait tourner mes pods ?** Pas k3d. Le **containerd** qui tourne **dans le conteneur du nœud** (server-0 ou agent-0). Des conteneurs dans des conteneurs.
+
+**Q3 · Chemin de `localhost:8080`** :
+```
+localhost:8080 → Docker (port mappé) → serverlb → port 80 d'un nœud
+→ Traefik (Ingress) → Service (règles kube-proxy) → pod
+```
+
+**Q4 · `api:dev` en ImagePullBackOff** : l'image est dans le Docker du PC, mais chaque nœud a **son propre containerd**, qui ne la voit pas. Solution 1 : `k3d image import api:dev -c ai-platform`. Solution 2 : la pousser dans un registry (k3d peut en créer un local).
+
+**Q5 · Docker arrêté** : juste. Les conteneurs-nœuds s'arrêtent, donc tout s'arrête. Au redémarrage, `k3d cluster start` : l'état revient, tant que je n'ai pas fait `cluster delete`.
+
+**Q6 · Pourquoi ça marche sur le VPS mais pas forcément sur EKS** : le manifest a **exactement la même forme** partout (API Kubernetes standard, k3s est certifié CNCF). Ce qui change, ce sont les **briques autour** :
+
+| Brique | k3d / VPS (k3s) | EKS |
+|---|---|---|
+| Ingress | Traefik | AWS Load Balancer Controller (ALB) |
+| Stockage | local-path | EBS (gp3) |
+| Service LoadBalancer | ServiceLB | NLB AWS |
+| Droits | aucun | IAM / IRSA |
+
+Le VPS fait tourner **le même k3s** que k3d : mêmes briques, donc mêmes résultats.
+
+**Q7 · « 3 nœuds k3d = HA »** : non. Les 3 nœuds sont des conteneurs **sur la même machine** : si le PC ou Docker tombe, tout tombe. Et avec 1 seul server, le cerveau reste unique. k3d simule une topologie, il ne prouve pas la résilience.
+
+**Q8 · k3d en CI** : un cluster éphémère par PR pour les tests e2e. Il remplace l'environnement de dev partagé de l'ESN et détecte un manifest cassé avant la recette.
+
+**Q9 · Pourquoi k3d plutôt que kind ou minikube**
+
+| Outil | Ce qu'il fait tourner | Quand le choisir |
+|---|---|---|
+| **k3d** | k3s dans Docker | La cible est k3s (**mon VPS**) |
+| kind | Kubernetes standard dans Docker | La cible est EKS/GKE, tests du projet Kubernetes |
+| minikube | Kubernetes dans une VM ou Docker, surtout 1 nœud | Apprendre, addons en un clic |
+
+Règle : **le cluster local doit ressembler à la cible.** Ma cible est k3s, donc k3d, et il est aussi le plus léger et le plus rapide.
+
+**Q10 · « Pourquoi ne pas développer directement sur le VPS ? »**
+> « Le VPS, c'est ma prod : je n'y teste pas ce qui peut casser. En local avec k3d, je recrée le cluster en 30 secondes, gratuitement, et je valide mes manifests avant de pousser. Le VPS ne reçoit que ce qui est passé par Git et ArgoCD, exactement comme en entreprise avec dev, recette, prod. »
