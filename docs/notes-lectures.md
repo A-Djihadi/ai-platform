@@ -5,11 +5,11 @@ Phase théorie du 14 au 27 décembre 2026. Une lecture = une question, et une r�
 | Date | Lecture | Statut |
 |---|---|---|
 | 14/12 | [Architecture k3s](https://docs.k3s.io/architecture) | ✅ lu, quiz 7,5/10 |
-| 15/12 | [k3d](https://k3d.io) | ✅ lu, corrigé (pas de Rancher, 1 conteneur par nœud) |
-| | [Ansible getting started](https://docs.ansible.com/ansible/latest/getting_started/index.html) | à faire |
-| | [OpenGitOps](https://opengitops.dev) | à faire |
-| | [ArgoCD concepts](https://argo-cd.readthedocs.io/en/stable/core_concepts/) + [app of apps](https://argo-cd.readthedocs.io/en/stable/operator-manual/cluster-bootstrapping/) | à faire |
-| | [LiteLLM virtual keys](https://docs.litellm.ai/docs/proxy/virtual_keys) + [budgets](https://docs.litellm.ai/docs/proxy/users) | à faire |
+| 15/12 | [k3d](https://k3d.io) | 🟠 lu, quiz 3,5/10, rattrapages 16/12 (1,5/4) et 22/12 : à consolider en pratique en S1 |
+| 16/12 | [Ansible getting started](https://docs.ansible.com/ansible/latest/getting_started/index.html) | ✅ quiz 7,5/10, Q7 rattrapée le 22/12 |
+| 22/12 | [OpenGitOps](https://opengitops.dev) | ✅ quiz 6,5/10 puis rattrapage 4/5 |
+| 22/12 | [ArgoCD concepts](https://argo-cd.readthedocs.io/en/stable/core_concepts/) + [app of apps](https://argo-cd.readthedocs.io/en/stable/operator-manual/cluster-bootstrapping/) | ✅ validé avec GitOps (théorie) |
+| | [LiteLLM virtual keys](https://docs.litellm.ai/docs/proxy/virtual_keys) + [budgets](https://docs.litellm.ai/docs/proxy/users) | ⏳ en cours |
 | | [Langfuse](https://langfuse.com/docs) | à faire |
 | | [OWASP Top 10 LLM](https://genai.owasp.org/llm-top-10/) | à faire |
 
@@ -430,3 +430,168 @@ Règle : **le cluster local doit ressembler à la cible.** Ma cible est k3s, don
 
 **Q10 · « Pourquoi ne pas développer directement sur le VPS ? »**
 > « Le VPS, c'est ma prod : je n'y teste pas ce qui peut casser. En local avec k3d, je recrée le cluster en 30 secondes, gratuitement, et je valide mes manifests avant de pousser. Le VPS ne reçoit que ce qui est passé par Git et ArgoCD, exactement comme en entreprise avec dev, recette, prod. »
+
+### 2.7 Rattrapage du 22/12
+
+**Pourquoi « le local doit ressembler à la cible » ?** Pour éviter le **drift entre environnements** : si k3d diverge du k3s du VPS, une appli peut marcher en dev et casser en prod.
+
+**La limite de k3d, celle que le CTO attend** : tout tourne dans Docker sur mon PC. Pas de vrai réseau, pas de vrai stockage, pas d'IP publique, pas de pare-feu, et les nœuds sont des conteneurs. **Tout ce qui touche au réseau, au disque ou à la sécurité doit être revalidé sur le VPS.**
+
+---
+
+## 3. Ansible (16/12)
+
+**La question** : inventaire, playbook, idempotence : que fait `creates:` ?
+
+**Réponse courte** : Ansible configure des machines en SSH, sans agent, depuis un poste Linux. L'**inventaire** dit QUI, le **playbook** dit QUOI (des hôtes associés à des tâches, chaque tâche appelle **un** module). Il est **idempotent** : relancé, il ne change que ce qui diffère. `creates: /chemin` saute une commande si ce fichier existe déjà, ce qui rend `command`/`shell` idempotents.
+
+**Comme à un enfant** : tu écris une fois la notice de montage d'un meuble, un robot la suit sur les 10 meubles. Si un meuble est déjà monté, il passe au suivant sans rien casser.
+
+**Dans mon expérience** : le `pom.xml` du serveur (il décrit ce que la machine doit contenir). Il remplace le `install.sh` lancé à la main qui casse au 2e lancement.
+
+```
+PC (WSL) ──SSH──► VPS          Terraform : crée la machine (garde un state)
+ inventory : QUI  (hosts.ini)  Ansible   : configure l'intérieur (pas de state)
+ playbook  : QUOI (site.yml)   ArgoCD    : déploie les applis dans le cluster
+   └ tâches → modules (apt, copy, service…)
+```
+
+| Notion | À retenir |
+|---|---|
+| Prérequis côté VPS | SSH + Python, rien d'autre (pas d'agent) |
+| Poste de pilotage | Linux obligatoire : Windows n'est pas supporté, d'où WSL |
+| `local.ini` | vise `localhost`, connexion locale, sans SSH |
+| `ok` / `changed` | rien à faire / état modifié |
+| `--check` | simule sans appliquer, l'équivalent de `terraform plan` |
+| Pas de state | une modif manuelle n'est vue qu'au prochain lancement du playbook |
+
+**Exemple d'idempotence** : `apt: name=nginx state=present` → 1er lancement `changed`, 2e lancement `ok`.
+
+**`command`, `shell` ou module dédié** (point faible du quiz, rattrapé le 22/12)
+
+| | Passe par un shell ? | `\|`, `>`, `$VAR` | Risque |
+|---|---|---|---|
+| Module dédié (`apt`, `copy`…) | non | inutile | idempotent par construction |
+| `command` | **non**, lance le programme directement | impossible | pas d'injection, mais pas idempotent seul |
+| `shell` | **oui**, via `/bin/sh` | possible | injection possible, pas idempotent seul |
+
+Règle : **module dédié, sinon `command`, et `shell` en dernier recours**, avec `creates:` ou `changed_when:`. `shell` n'installe pas de shell : il exécute une commande brute.
+
+| Points forts | Points faibles |
+|---|---|
+| Sans agent, YAML lisible | Lent sur des centaines de machines |
+| Idempotent, énorme bibliothèque de modules | Pas de state : ne voit pas la dérive tout seul |
+| Rejouable du local au VPS (ADR 0002) | YAML vite piégeux, WSL obligatoire sous Windows |
+
+Quiz : 7,5/10 (Q7 fausse, Q2, Q4, Q5 à moitié). Validé.
+
+---
+
+## 4. GitOps (22/12)
+
+**La question** : quels sont les 4 principes, et lequel `kubectl apply` viole-t-il ?
+
+**Comme à un enfant** : tu écris sur une liste ce que tu veux dans ta chambre. Un robot lit la liste toutes les 3 minutes, remet ce qui manque, enlève ce qui est en trop. Pour changer la chambre, tu modifies la liste, jamais les meubles. **La liste = Git, le robot = ArgoCD, la chambre = le cluster.**
+
+| Principe OpenGitOps | En clair |
+|---|---|
+| **Déclaratif** | je décris l'état voulu (YAML), jamais les étapes |
+| **Versionné et immuable** | l'état vit dans Git : historique, revue en PR, `git revert` |
+| **Tiré automatiquement (pull)** | un agent **dans** le cluster va chercher les changements, personne ne pousse vers le cluster |
+| **Réconcilié en continu** | l'agent compare le réel et Git, et corrige le drift |
+
+`kubectl apply` depuis mon PC ou la CI viole le **pull** (c'est moi qui pousse), et le **versionné** si le YAML n'est pas commité. Un job GitLab qui fait `kubectl apply -f k8s/` avec le YAML dans Git n'est donc **pas** du GitOps : il manque le pull.
+
+```
+CI/CD classique (PUSH)                    GitOps (PULL)
+build → test → image                      build → test → image
+└─ kubectl apply ──► cluster              └─ commit du nouveau tag dans le dépôt gitops
+   (la CI a le kubeconfig)                          ▲
+                                          ArgoCD (dans le cluster) lit Git et applique
+```
+
+> **⚠️ Mon point faible récurrent : en GitOps, la CI s'arrête à « image poussée + tag mis à jour dans le dépôt gitops » (commit ou PR). Elle n'a PLUS les identifiants du cluster (kubeconfig). C'est l'argument sécurité n°1 du GitOps : si la CI est compromise, le cluster ne l'est pas.**
+
+ArgoCD surveille Git, pas le registre d'images : sans le commit du tag, il ne voit jamais la nouvelle version.
+
+**Les secrets ne vont pas dans Git** : Git est copié partout (clones, forks, CI) et garde l'historique pour toujours. Un secret commité puis supprimé reste fuité. Réflexe : **révoquer la clé d'abord**, en créer une nouvelle avec expiration et droits minimaux, puis passer par Vault (S6) ou Sealed Secrets.
+
+**Dans mon expérience** : GitOps remplace l'étape « deploy » de la pipeline et l'orchestration XLR des déploiements. Cas d'usage S3 : je change la version de LiteLLM par PR, ArgoCD déploie au merge, `git revert` si ça casse.
+
+| Points forts | Points faibles |
+|---|---|
+| La CI n'a plus les clés du cluster | Secrets hors Git : Vault obligatoire |
+| Git = audit (qui, quoi, quand) | Deux dépôts ou dossiers à gérer |
+| Rollback = `git revert` | Une modif à chaud est écrasée : déroutant en incident |
+| Recréer un cluster = pointer ArgoCD sur Git | Détection en ~3 min, sauf webhook |
+
+---
+
+## 5. ArgoCD (22/12)
+
+**La question** : comment une seule Application ArgoCD en crée d'autres ?
+
+**Une Application = un objet Kubernetes (CRD) en 2 moitiés : où lire, où appliquer.**
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: { name: litellm, namespace: argocd }
+spec:
+  source:                      # OÙ LIRE (Git)
+    repoURL: https://github.com/A-Djihadi/ai-platform
+    path: gitops/apps/litellm
+    targetRevision: main       # en prod, souvent un tag
+  destination:                 # OÙ APPLIQUER (cluster)
+    server: https://kubernetes.default.svc
+    namespace: llm
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+```
+
+**Sync ≠ Health**
+
+| Statut | Question | Valeurs |
+|---|---|---|
+| Sync | le cluster correspond-il à Git ? | Synced / OutOfSync |
+| Health | l'appli fonctionne-t-elle ? | Healthy / Progressing / Degraded / Missing |
+
+`Synced` + `Degraded` : ArgoCD a fait son travail, c'est mon contenu qui est faux (mauvaise image, par exemple).
+
+| Réglage | Sans | Avec |
+|---|---|---|
+| `automated` | je clique « Sync » | appliqué dès le commit vu (Git vérifié toutes les ~3 min) |
+| `prune` | un fichier supprimé de Git reste dans le cluster | il est supprimé du cluster |
+| `selfHeal` | un `kubectl edit`/`scale` reste (OutOfSync) | ArgoCD l'écrase et remet Git |
+
+Incident : `kubectl scale` à 4 replicas, retour à 2 quelques minutes plus tard = **`selfHeal`**. La bonne façon : changer `replicas` dans Git (PR, merge).
+
+**App of apps**
+
+```
+root (Application, appliquée UNE fois à la main) ──► gitops/apps/
+                                                      ├── litellm.yaml   (Application)
+                                                      ├── langfuse.yaml  (Application)
+                                                      └── grafana.yaml   (Application)
+```
+
+En S3 : ajouter `gitops/apps/litellm.yaml`, PR, merge. Rien à appliquer à la main. C'est ce qui rendra la migration vers le VPS quasi instantanée.
+
+**ArgoCD a les droits admin : c'est un risque ?** Oui, il **peut lire tous les Secrets** du cluster : c'est une cible prioritaire. Je le protège :
+- pas d'exposition publique (Tailscale ou `port-forward`) ;
+- mot de passe admin initial changé, puis SSO ;
+- **AppProjects** qui limitent chaque appli à certains dépôts et namespaces (moindre privilège) ;
+- mises à jour suivies comme toute brique critique.
+
+**Dans mon expérience** : une Application, c'est un job de déploiement XLR ou Jenkins, mais déclaratif et permanent : il surveille en continu au lieu de s'exécuter une fois. Le dashboard répond au « qu'est-ce qui tourne en prod ? ».
+
+| Points forts | Points faibles |
+|---|---|
+| Arbre des ressources, diff Git contre cluster | À installer, mettre à jour et sécuriser |
+| YAML brut, Kustomize et Helm | Ne gère ni les secrets, ni le build d'image |
+| Rollback depuis l'historique | `prune` mal compris = suppressions surprises |
+| Multi-clusters | App of apps en vrac sans conventions |
+
+### 5.1 Quiz GitOps + ArgoCD du 22/12 : 6,5/10, rattrapage 4/5, validé
+
+À retenir des erreurs : nommer **pull** (pas « presque tous les principes ») ; **la CI n'a plus le kubeconfig** ; un secret commité reste dans l'historique ; c'est **`selfHeal`** qui écrase les modifs manuelles ; ArgoCD **peut** lire les Secrets, d'où isolement réseau, SSO et AppProjects.
