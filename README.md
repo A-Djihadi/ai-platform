@@ -23,7 +23,7 @@ flowchart LR
     ci -->|image + manifests| repo[(Dépôt ai-platform)]
     repo -->|sync| argo[ArgoCD]
 
-    subgraph k3s[Cluster k3s - VPS]
+    subgraph k3s[Cluster k3s - k3d en local]
         argo --> agents[Agents LLM]
         agents --> gw[LiteLLM<br/>passerelle · clé et budget par agent]
         vault[Vault] -.secrets.-> gw
@@ -51,8 +51,8 @@ flowchart LR
 
 | Semaine | Dates (2027) | Brique | Statut |
 |---|---|---|---|
-| S1 | 4 → 10 janv. | Socle : k3d local (Ansible) + Terraform du VPS | ⏳ |
-| S2 | 11 → 17 janv. | GitOps : ArgoCD, puis migration vers le VPS (k3s) | ⬜ |
+| S1 | 4 → 10 janv. | Socle : cluster k3d local, reproductible par Ansible | ⏳ |
+| S2 | 11 → 17 janv. | GitOps : ArgoCD | ⬜ |
 | S3 | 18 → 24 janv. | Passerelle LLM : LiteLLM (Anthropic + DeepSeek) | ⬜ |
 | S4 | 25 → 31 janv. | Budgets et quotas par agent, alertes | ⬜ |
 | S5 | 1 → 7 févr. | Observabilité : Langfuse + Grafana | ⬜ |
@@ -69,9 +69,9 @@ Chaque brique donne un commit taggé (`s1-socle`, `s2-gitops`…) et une note da
 ```
 ai-platform/
 ├── infra/
-│   ├── k3d/         # cluster local (S1-S2)
-│   ├── terraform/   # VPS, firewall
-│   └── ansible/     # poste local (k3d) et VPS (durcissement + k3s)
+│   ├── k3d/         # cluster local (S1-S10)
+│   ├── terraform/   # serveur Linux optionnel, non appliqué
+│   └── ansible/     # poste local (Colima + k3d), serveur optionnel
 ├── gitops/
 │   └── apps/        # manifests et Applications ArgoCD
 └── docs/
@@ -81,15 +81,16 @@ ai-platform/
 
 ## Démarrage rapide
 
-En local (WSL Ubuntu), avec Ansible installé :
+Sur un Mac Apple Silicon, avec Homebrew :
 
 ```bash
+brew install ansible
 cd infra/ansible
-ansible-playbook -i inventory/local.ini local.yml --ask-become-pass
+ansible-playbook -i inventory/local.ini local.yml
 kubectl get nodes
 ```
 
-Sur un VPS : voir [`infra/terraform`](infra/terraform) puis [`infra/ansible`](infra/ansible). Choix expliqués dans [`docs/adr`](docs/adr).
+Tout le plan tourne en local, sans VPS : ce dépôt est une plateforme de démonstration, pas un environnement de production. Le code pour un serveur Linux reste disponible dans [`infra/terraform`](infra/terraform) et `infra/ansible/site.yml`. Choix expliqués dans [`docs/adr`](docs/adr).
 
 ## Suivre le build
 

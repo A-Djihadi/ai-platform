@@ -1,51 +1,66 @@
-# Poste de dev (WSL Ubuntu) : outils + cluster k3d.
-# ansible-playbook -i inventory/local.ini local.yml --ask-become-pass
+# Poste de dev (macOS, Apple Silicon) : outils Homebrew + Colima + cluster k3d.
+# ansible-playbook -i inventory/local.ini local.yml
 - hosts: local
   vars:
     repo_root: "{{ playbook_dir }}/../.."
+    cluster_name: ai-platform
+    colima_cpu: 6
+    colima_memory_gb: 12
+    colima_disk_gb: 80
   tasks:
-    - name: Paquets de base
-      become: true
-      apt:
-        name: [docker.io, curl, ca-certificates]
+    - name: Vérifier que le poste est un Mac Apple Silicon
+      assert:
+        that:
+          - ansible_facts['os_family'] == 'Darwin'
+          - ansible_facts['architecture'] == 'arm64'
+        fail_msg: "Ce playbook cible macOS arm64. Pour un serveur Linux, voir site.yml."
+
+    - name: Installer les outils via Homebrew
+      community.general.homebrew:
+        name:
+          - colima
+          - docker
+          - k3d
+          - kubernetes-cli
+          - helm
+          - argocd
+          - trivy
+          - hashicorp/tap/terraform
+          - hashicorp/tap/vault
         state: present
-        update_cache: true
 
-    - name: Docker démarré au boot (systemd WSL)
-      become: true
-      service:
-        name: docker
-        state: started
-        enabled: true
-
-    - name: Utilisateur dans le groupe docker
-      become: true
-      user:
-        name: "{{ ansible_user_id }}"
-        groups: docker
-        append: true
-
-    - name: Installer kubectl
-      become: true
-      shell: |
-        V=$(curl -L -s https://dl.k8s.io/release/stable.txt)
-        curl -sLo /usr/local/bin/kubectl "https://dl.k8s.io/release/${V}/bin/linux/amd64/kubectl"
-        chmod +x /usr/local/bin/kubectl
-      args:
-        creates: /usr/local/bin/kubectl
-
-    - name: Installer k3d
-      become: true
-      shell: curl -s https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | bash
-      args:
-        creates: /usr/local/bin/k3d
-
-    - name: Le cluster existe-t-il ?
-      command: sg docker -c "k3d cluster list ai-platform"
-      register: cluster
+    - name: Colima tourne-t-il ?
+      command: colima status
+      register: colima
       changed_when: false
       failed_when: false
 
+    # Les tailles ne servent qu'à la création de la VM ou à son redémarrage.
+    - name: Démarrer Colima
+      command: >-
+        colima start --vm-type vz
+        --cpu {{ colima_cpu }} --memory {{ colima_memory_gb }} --disk {{ colima_disk_gb }}
+      when: colima.rc != 0
+
+    - name: Lister les clusters k3d
+      command: k3d cluster list -o json
+      register: clusters
+      changed_when: false
+
+    - name: Repérer le cluster
+      set_fact:
+        cluster: "{{ clusters.stdout | from_json | selectattr('name', 'equalto', cluster_name) | list }}"
+
     - name: Créer le cluster depuis infra/k3d/cluster.yaml
-      command: sg docker -c "k3d cluster create --config {{ repo_root }}/infra/k3d/cluster.yaml"
-      when: cluster.rc != 0
+      command: k3d cluster create --config {{ repo_root }}/infra/k3d/cluster.yaml
+      when: cluster | length == 0
+
+    - name: Redémarrer le cluster s'il est arrêté
+      command: k3d cluster start {{ cluster_name }}
+      when:
+        - cluster | length > 0
+        - cluster[0].serversRunning < cluster[0].serversCount
+
+    - name: Attendre que les nœuds soient prêts
+      command: kubectl --context k3d-{{ cluster_name }} wait --for=condition=Ready nodes --all --timeout=120s
+      changed_when: false

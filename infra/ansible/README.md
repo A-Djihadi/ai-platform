@@ -1,11 +1,11 @@
 # infra/ansible
 
-Lancer depuis WSL (Ansible ne tourne pas nativement sous Windows).
-
 | Playbook | Cible | Quand |
 |---|---|---|
-| `local.yml` | Poste WSL : Docker, kubectl, k3d, cluster local | S1-S2 |
-| `site.yml` | VPS : durcissement + k3s | À partir de la mi-janvier |
+| `local.yml` | Mac Apple Silicon : outils Homebrew, Colima, cluster k3d | Tout le plan (S1-S10) |
+| `site.yml` | Serveur Linux : durcissement + k3s | Optionnel, non appliqué (voir [ADR 0002](../../docs/adr/0002-local-dabord.md)) |
 
-    ansible-playbook -i inventory/local.ini local.yml --ask-become-pass
+Prérequis : Homebrew, puis `brew install ansible`.
+
+    ansible-playbook -i inventory/local.ini local.yml
     ansible-playbook -i inventory/hosts.ini site.yml

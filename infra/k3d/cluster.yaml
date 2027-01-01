@@ -1,5 +1,5 @@
-# Cluster local (S1-S2) : k3s dans Docker via k3d, dans WSL.
-# Même distribution que le VPS (k3s), donc mêmes manifests.
+# Cluster local (S1-S10) : k3s dans Docker via k3d, dans la VM Colima.
+# Vrai k3s : les manifests restent portables vers un serveur Linux.
 apiVersion: k3d.io/v1alpha5
 kind: Simple
 metadata:
